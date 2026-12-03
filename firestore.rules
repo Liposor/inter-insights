@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function adminIdentity() { return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous'; }
+    function membership(org) {
+      return get(/databases/$(database)/documents/orgs/$(org)/members/$(request.auth.uid));
+    }
+    function hasRole(org, roles) { return adminIdentity() && membership(org).data.role in roles; }
+    function staff(org) { return hasRole(org, ['admin', 'editor', 'analyst', 'viewer']); }
+    function edit(org) { return hasRole(org, ['admin', 'editor']); }
+    function share(org) { return hasRole(org, ['admin', 'analyst']); }
+    function administrator(org) { return hasRole(org, ['admin']); }
+    function keys(data, names) { return data.keys().hasAll(names) && data.keys().hasOnly(names); }
+    function id(value) { return value is string && value.matches('^[a-z0-9-]{1,64}$'); }
+    function token(value) { return value is string && value.matches('^[a-f0-9]{32}$'); }
+    function text(value, min, max) { return value is string && value.size() >= min && value.size() <= max; }
+    function survey(org, surveyId) { return get(/databases/$(database)/documents/orgs/$(org)/surveys/$(surveyId)); }
+    function publication(data) {
+      return getAfter(/databases/$(database)/documents/orgs/$(data.orgId)/surveys/$(data.surveyId)/versions/$(data.versionId));
+    }
+    function open(data) { return data.revoked == false && data.startsAt <= request.time && data.expiresAt > request.time; }
+    function sizeSurvey(data) {
+      return text(data.title, 1, 100) && text(data.description, 0, 1200)
+        && data.mode in ['conversational', 'classic', 'sections'] && data.questions is list && data.questions.size() <= 30
+        && data.questionIds is list && data.questionIds.size() == data.questions.size()
+        && data.questionIds.toSet().size() == data.questionIds.size()
+        && data.get('sections', []) is list && data.get('sections', []).size() <= 12
+        && text(data.get('finalMessage', ''), 0, 400)
+        && data.get('opening', true) is bool && data.get('showProgress', true) is bool
+        && (!('cover' in data) || validCover(data.cover));
+    }
+    function validCover(cover) {
+      return cover is map && keys(cover, ['src','alt']) && text(cover.alt, 1, 160)
+        && text(cover.src, 1, 450) && (cover.src in ['limeirao','editorial']
+          || cover.src.matches('^/media/[a-f0-9]{32}[.](png|jpg|webp)$')
+          || cover.src.matches('^https://[a-zA-Z0-9.-]+/.*$'));
+    }
+    function surveyKeys(data, required) {
+      return data.keys().hasAll(required)
+        && data.keys().hasOnly(required.concat(['cover','sections','finalMessage','opening','showProgress']));
+    }
+    function equalPresentation(left, right) {
+      return left.get('cover', null) == right.get('cover', null)
+        && left.get('sections', []) == right.get('sections', [])
+        && left.get('finalMessage', '') == right.get('finalMessage', '')
+        && left.get('opening', true) == right.get('opening', true)
+        && left.get('showProgress', true) == right.get('showProgress', true);
+    }
+    function validLink(data) {
+      return id(data.orgId) && id(data.surveyId) && id(data.versionId)
+        && data.startsAt == request.time && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(31, 'd') && data.revoked == false;
+    }
+    function mayRespond(data, org, surveyId) {
+      let parent = survey(org, surveyId).data;
+      return data.orgId == org && data.surveyId == surveyId && open(data)
+        && parent.get('bin','live') == 'live' && parent.status == 'active'
+        && (parent.get('closesAt',null) == null || request.time < parent.closesAt);
+    }
+    function purging(org, sid) { return edit(org) && survey(org,sid).data.get('bin','live') == 'purging'; }
+    function responseLink(value) { return get(/databases/$(database)/documents/publicLinks/$(value)); }
+
+    match /orgs/{org}/members/{uid} {
+      allow get: if (adminIdentity() && request.auth.uid == uid) || administrator(org);
+      allow list: if administrator(org);
+      allow create, update: if administrator(org) && request.auth.uid != uid
+        && keys(request.resource.data, ['role', 'name', 'updatedAt'])
+        && request.resource.data.role in ['admin', 'editor', 'analyst', 'viewer']
+        && text(request.resource.data.name, 1, 100) && request.resource.data.updatedAt == request.time;
+      allow delete: if administrator(org) && request.auth.uid != uid;
+    }
+    match /orgs/{org}/decks/{deckId} {
+      allow read: if staff(org);
+      allow create, update: if (edit(org) || share(org)) && token(deckId)
+        && keys(request.resource.data, ['title','theme','surveyId','versionId','channel','slides','updatedAt'])
+        && text(request.resource.data.title, 1, 100) && request.resource.data.theme in ['alvinegro','editorial','estadio']
+        && (request.resource.data.surveyId == '' || id(request.resource.data.surveyId))
+        && (request.resource.data.versionId == '' || id(request.resource.data.versionId))
+        && text(request.resource.data.channel, 0, 60)
+        && request.resource.data.slides is list && request.resource.data.slides.size() >= 1 && request.resource.data.slides.size() <= 30
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /orgs/{org}/folders/{folderId} {
+      allow read: if staff(org);
+      allow create: if edit(org) && token(folderId) && keys(request.resource.data,['name']) && text(request.resource.data.name,1,80);
+    }
+    match /orgs/{org}/surveys/{surveyId} {
+      allow read: if staff(org);
+      function validDraft(data) {
+        return data.keys().hasOnly(['title','description','mode','questions','questionIds','status','createdAt','updatedAt','createdBy','cover','sections','finalMessage','opening','showProgress','goal','folder','closesAt','bin'])
+          && sizeSurvey(data) && data.status in ['draft','active','paused','closed','archived'] && data.updatedAt == request.time
+          && data.get('goal',0) is int && data.get('goal',0) >= 0 && data.get('goal',0) <= 100000000
+          && (data.get('closesAt',null) == null || data.closesAt is timestamp)
+          && (data.get('folder','') == '' || (token(data.folder) && exists(/databases/$(database)/documents/orgs/$(org)/folders/$(data.folder))))
+          && data.get('bin','live') in ['live','trash','purging'];
+      }
+      allow create: if edit(org) && id(surveyId) && validDraft(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid && request.resource.data.createdAt == request.time
+        && request.resource.data.status == 'draft' && request.resource.data.get('bin','live') == 'live';
+      allow update: if edit(org) && validDraft(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy && request.resource.data.createdAt == resource.data.createdAt
+        && ((resource.data.get('bin','live') == 'live' && request.resource.data.get('bin','live') in ['live','trash'])
+          || (resource.data.get('bin','live') == 'trash' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bin','updatedAt'])
+            && request.resource.data.bin in ['live','purging']));
+      allow delete: if edit(org) && resource.data.get('bin','live') == 'purging';
+
+      match /versions/{versionId} {
+        allow read: if staff(org);
+        allow delete: if purging(org,surveyId);
+        allow create: if edit(org) && id(versionId) && survey(org,surveyId).data.get('bin','live') == 'live'
+          && surveyKeys(request.resource.data, ['title','description','mode','questions','questionIds','publishedAt'])
+          && sizeSurvey(request.resource.data) && request.resource.data.questions.size() > 0
+          && request.resource.data.publishedAt == request.time;
+      }
+
+      match /responses/{uid} {
+        allow delete: if purging(org,surveyId);
+        allow read: if staff(org);
+        function validResponse(data) {
+          let link = responseLink(data.linkId).data;
+          let receipt = getAfter(/databases/$(database)/documents/orgs/$(org)/surveys/$(surveyId)/receipts/$(uid)).data;
+          return mayRespond(link, org, surveyId) && data.versionId == link.versionId && data.channel == link.channel
+            && data.submittedAt == request.time && data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000
+            && text(data.payload, 2, 12000) && data.answerIds is list
+            && data.answerIds.size() <= link.questionIds.size() && data.answerIds.toSet().size() == data.answerIds.size()
+            && data.answerIds.hasOnly(link.questionIds) && receipt.submittedAt == request.time && receipt.linkId == data.linkId;
+        }
+        allow create: if signedIn() && request.auth.uid == uid && request.auth.token.firebase.sign_in_provider == 'anonymous'
+          && keys(request.resource.data, ['linkId','versionId','channel','submittedAt','durationMs','payload','answerIds'])
+          && token(request.resource.data.linkId) && validResponse(request.resource.data);
+      }
+
+      match /receipts/{uid} {
+        allow list, delete: if purging(org,surveyId);
+        allow get: if signedIn() && request.auth.uid == uid && request.auth.token.firebase.sign_in_provider == 'anonymous';
+        allow create: if signedIn() && request.auth.uid == uid && request.auth.token.firebase.sign_in_provider == 'anonymous'
+          && keys(request.resource.data, ['linkId','submittedAt'])
+          && request.resource.data.submittedAt == request.time && token(request.resource.data.linkId)
+          && getAfter(/databases/$(database)/documents/orgs/$(org)/surveys/$(surveyId)/responses/$(uid)).data.submittedAt == request.time
+          && getAfter(/databases/$(database)/documents/orgs/$(org)/surveys/$(surveyId)/responses/$(uid)).data.linkId == request.resource.data.linkId;
+      }
+    }
+
+    match /publicLinks/{linkId} {
+      allow delete: if purging(resource.data.orgId,resource.data.surveyId);
+      allow get: if staff(resource.data.orgId) || (token(linkId) && mayRespond(resource.data, resource.data.orgId, resource.data.surveyId));
+      allow list: if staff(resource.data.orgId);
+      function validPublishedLink(data) {
+        let version = publication(data).data;
+        return sizeSurvey(data) && data.questions.size() > 0
+          && data.questions == version.questions && data.questionIds == version.questionIds
+          && data.title == version.title && data.description == version.description && data.mode == version.mode
+          && equalPresentation(data, version)
+          && text(data.channel, 1, 60);
+      }
+      allow create: if token(linkId) && edit(request.resource.data.orgId)
+        && surveyKeys(request.resource.data, ['orgId','surveyId','versionId','title','description','mode','questions','questionIds','channel','startsAt','expiresAt','revoked'])
+        && validLink(request.resource.data) && validPublishedLink(request.resource.data)
+        && survey(request.resource.data.orgId,request.resource.data.surveyId).data.get('bin','live') == 'live';
+      allow update: if edit(resource.data.orgId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked'])
+        && resource.data.revoked == false && request.resource.data.revoked == true;
+    }
+
+    match /reportLinks/{linkId} {
+      allow delete: if purging(resource.data.orgId,resource.data.surveyId);
+      allow get: if staff(resource.data.orgId) || (token(linkId) && open(resource.data) && survey(resource.data.orgId,resource.data.surveyId).data.get('bin','live') == 'live');
+      allow list: if staff(resource.data.orgId);
+      allow create: if token(linkId) && share(request.resource.data.orgId)
+        && keys(request.resource.data, ['orgId','surveyId','versionId','title','startsAt','expiresAt','revoked','count','averageSeconds','nps'])
+        && validLink(request.resource.data) && publication(request.resource.data).data.title == request.resource.data.title
+        && survey(request.resource.data.orgId,request.resource.data.surveyId).data.get('bin','live') == 'live'
+        && request.resource.data.count is int && request.resource.data.count >= 5
+        && request.resource.data.averageSeconds is int && request.resource.data.averageSeconds >= 0 && request.resource.data.averageSeconds <= 86400
+        && (request.resource.data.nps == null || (request.resource.data.nps is int && request.resource.data.nps >= -100 && request.resource.data.nps <= 100));
+      allow update: if share(resource.data.orgId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked'])
+        && resource.data.revoked == false && request.resource.data.revoked == true;
+    }
+  }
+}

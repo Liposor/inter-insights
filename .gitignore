@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.local/
+firebase-export-*/
+public/media/
+.env.local
+.env
+.env.*
+!.env.example
+*-debug.log
+.firebase/
+docs/revisao/
+/referencias/
+/prompt.md

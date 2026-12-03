@@ -1,0 +1,15 @@
+{
+  "indexes": [
+    { "collectionGroup": "responses", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "versionId", "order": "ASCENDING" }, { "fieldPath": "submittedAt", "order": "DESCENDING" }
+    ] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "responses", "fieldPath": "payload", "indexes": [] },
+    { "collectionGroup": "responses", "fieldPath": "answerIds", "indexes": [] },
+    { "collectionGroup": "surveys", "fieldPath": "questions", "indexes": [] },
+    { "collectionGroup": "versions", "fieldPath": "questions", "indexes": [] },
+    { "collectionGroup": "publicLinks", "fieldPath": "questions", "indexes": [] },
+    { "collectionGroup": "decks", "fieldPath": "slides", "indexes": [] }
+  ]
+}
