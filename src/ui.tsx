@@ -101,6 +101,7 @@ export function Login({ reset }: { reset: boolean }) {
         <button className="primary" disabled={pending}>{pending ? 'Aguarde…' : reset ? 'Enviar recuperação' : 'Entrar'}</button>
       </form>
       <a className="text-link" href={reset ? '#/login' : '#/recuperar'}>{reset ? 'Voltar ao login' : 'Esqueci minha senha'}</a>
+      {import.meta.env.MODE === 'pages' && <p className="local-label">Demonstração local. Pesquisas e respostas ficam neste navegador.</p>}
       {useEmulators && <p className="local-label">Ambiente local de testes</p>}
     </section>
   </main>;

@@ -12,6 +12,14 @@ export default defineConfig(({ mode }) => {
   const project = process.env.VITE_FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID || 'demo-inter-insights';
   const local = (process.env.VITE_USE_EMULATORS || env.VITE_USE_EMULATORS) !== 'false' && /^demo-[a-z0-9-]+$/.test(project) && /^[a-z0-9-]+$/.test(org);
   return {
+    ...(mode === 'pages' ? {
+      base: '/inter-insights/',
+      resolve: { alias: [
+        { find: 'firebase/auth', replacement: resolve('src/pages/auth.js') },
+        { find: 'firebase/firestore', replacement: resolve('src/pages/store.js') },
+        { find: /^\.\/firebase$/, replacement: resolve('src/pages/context.js') }
+      ] }
+    } : {}),
     plugins: local ? [{
       name: 'inter-insights-local-media',
       configureServer(server) {
